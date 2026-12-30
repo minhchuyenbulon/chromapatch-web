@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import importlib
 import inspect
 import json
@@ -78,6 +79,20 @@ class _FallbackDB:
         self.db_path = Path(db_path)
         self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+
+    @contextmanager
+    def connect(self):
+        try:
+            yield self.conn
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+
+    @contextmanager
+    def connection(self):
+        with self.connect() as conn:
+            yield conn
 
     def get_conn(self):
         return self.conn
