@@ -1,0 +1,30 @@
+{
+  "engine_version": "v2_hybrid_residual_gpr",
+  "active_model_id": "HYBRID_20261219_153017",
+  "active_strategy": "PRIOR_ONLY",
+  "experimental_sample_count": 2,
+  "training_sample_count": 16,
+  "training_mae": 1.45,
+  "cv_scheme": "INSUFFICIENT_DATA(<3)",
+  "cv_metrics": {
+    "PRIOR_ONLY": {
+      "mae": 1.45,
+      "rmse": 1.4828,
+      "max_err": 1.76
+    }
+  },
+  "global_curve_hash": "83b9960df8b0",
+  "incremental_ridge_weights": [
+    6.0291763835465835,
+    2.4751903361409022,
+    -0.16607662307297633,
+    1.1818027389209182,
+    3.035568850364263,
+    1.4232556093153217,
+    -1.9201616659607268,
+    -1.309660301644055,
+    -5.2312348249528,
+    -0.06488615001230422
+  ],
+  "updated_at": "2026-12-19 15:30:17"
+}
