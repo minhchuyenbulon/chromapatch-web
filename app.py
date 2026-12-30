@@ -1,5 +1,7 @@
+import importlib
 import inspect
 import os
+import sqlite3
 import sys
 import traceback
 from pathlib import Path
@@ -9,7 +11,7 @@ os.environ.setdefault("CHROMAPATCH_ROOT", str(ROOT))
 os.environ.setdefault("MPLBACKEND", "Agg")
 os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
 
-PORT = int(os.environ.get("PORT", "7860"))
+PORT = int(os.environ.get("PORT", "10000"))
 os.environ.setdefault("GRADIO_SERVER_NAME", "0.0.0.0")
 os.environ.setdefault("GRADIO_SERVER_PORT", str(PORT))
 
@@ -18,11 +20,73 @@ if str(ROOT) not in sys.path:
 
 
 def _ensure_dirs():
-    for rel in ("data", "data/uploads", "runtime", "runtime/models"):
+    for rel in ("data", "data/uploads", "runtime", "runtime/models", "runtime/exports"):
         (ROOT / rel).mkdir(parents=True, exist_ok=True)
     secrets_file = ROOT / "runtime" / "secrets.json"
     if not secrets_file.exists():
         secrets_file.write_text("{}", encoding="utf-8")
+
+
+def _instantiate_from_module(mod_names, class_names, fallback_factory):
+    for mod_name in mod_names:
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception:
+            continue
+        for cls_name in class_names:
+            cls = getattr(mod, cls_name, None)
+            if not callable(cls):
+                continue
+            for args, kwargs in (
+                ((), {}),
+                ((ROOT / "data" / "chromapatch.db",), {}),
+                ((str(ROOT / "data" / "chromapatch.db"),), {}),
+                ((), {"root_dir": ROOT}),
+                ((), {"base_dir": ROOT}),
+            ):
+                try:
+                    sig = inspect.signature(cls)
+                    req = [
+                        p for p in sig.parameters.values()
+                        if p.default is inspect.Parameter.empty
+                        and p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+                    ]
+                    if len(args) < len(req) and not any(
+                        p.kind == p.VAR_POSITIONAL for p in sig.parameters.values()
+                    ):
+                        continue
+                    obj = cls(*args, **kwargs)
+                    print(f"[INIT] {mod_name}.{cls_name} -> OK", flush=True)
+                    return obj
+                except Exception:
+                    continue
+    obj = fallback_factory()
+    print(f"[INIT] fallback -> {type(obj).__name__}", flush=True)
+    return obj
+
+
+class _FallbackDB:
+    def __init__(self, db_path: Path):
+        self.db_path = Path(db_path)
+        self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+
+    def execute(self, *args, **kwargs):
+        return self.conn.execute(*args, **kwargs)
+
+    def commit(self):
+        return self.conn.commit()
+
+    def close(self):
+        return self.conn.close()
+
+
+class _FallbackStorage:
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        self.uploads_dir = self.root / "data" / "uploads"
+        self.models_dir = self.root / "runtime" / "models"
+        self.exports_dir = self.root / "runtime" / "exports"
+        self.secrets_path = self.root / "runtime" / "secrets.json"
 
 
 def _extract_blocks(obj):
@@ -47,42 +111,32 @@ def main():
     import gradio as gr
     print(f"[2/4] Gradio version={gr.__version__}", flush=True)
 
-    from chromapatch.ui import gradio_app as ui_mod  # type: ignore
+    db = _instantiate_from_module(
+        mod_names=("chromapatch.db", "chromapatch.database", "chromapatch.storage"),
+        class_names=("Database", "DB", "SQLiteStore", "StorageDB", "ChromapatchDB"),
+        fallback_factory=lambda: _FallbackDB(ROOT / "data" / "chromapatch.db"),
+    )
+    storage = _instantiate_from_module(
+        mod_names=("chromapatch.storage", "chromapatch.io_storage"),
+        class_names=("Storage", "StorageManager", "ArtifactStorage", "FileStorage"),
+        fallback_factory=lambda: _FallbackStorage(ROOT),
+    )
 
+    from chromapatch.ui import gradio_app as ui_mod  # type: ignore
     build_fn = getattr(ui_mod, "build_gradio_app", None)
     if not callable(build_fn):
-        raise ImportError(
-            "Không tìm thấy hàm build_gradio_app trong chromapatch.ui.gradio_app"
-        )
+        raise ImportError("Không tìm thấy build_gradio_app trong chromapatch.ui.gradio_app")
 
-    sig = inspect.signature(build_fn)
-    print(f"[3/4] Calling build_gradio_app{sig} ...", flush=True)
-
-    required = [
-        p for p in sig.parameters.values()
-        if p.default is inspect.Parameter.empty
-        and p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
-    ]
-    if required:
-        names = [p.name for p in required]
-        raise TypeError(
-            f"build_gradio_app cần tham số bắt buộc: {names} (chữ ký: {sig})"
-        )
-
-    raw_app = build_fn()
+    print("[3/4] Calling build_gradio_app(db, storage) ...", flush=True)
+    raw_app = build_fn(db, storage)
     demo = _extract_blocks(raw_app)
     if demo is None:
-        raise TypeError(
-            f"build_gradio_app() trả về {type(raw_app).__name__}, không phải gr.Blocks"
-        )
+        raise TypeError(f"build_gradio_app trả về {type(raw_app).__name__}, không phải gr.Blocks")
 
     try:
         demo.queue(max_size=10)
-    except TypeError:
-        try:
-            demo.queue()
-        except Exception as e:
-            print(f"[WARN] queue() skipped: {e}", flush=True)
+    except Exception as e:
+        print(f"[WARN] queue skipped: {e}", flush=True)
 
     launch_sig = inspect.signature(demo.launch)
     launch_kwargs = {
@@ -93,7 +147,7 @@ def main():
     if "show_error" in launch_sig.parameters:
         launch_kwargs["show_error"] = True
     if "allowed_paths" in launch_sig.parameters:
-        launch_kwargs["allowed_paths"] = [str(ROOT / "data")]
+        launch_kwargs["allowed_paths"] = [str(ROOT / "data"), str(ROOT / "runtime")]
     if "inbrowser" in launch_sig.parameters:
         launch_kwargs["inbrowser"] = False
 
