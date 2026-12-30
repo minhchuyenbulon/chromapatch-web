@@ -68,6 +68,11 @@ def _instantiate_from_module(mod_names, class_names, fallback_factory):
     return obj
 
 
+class _SafeDict(dict):
+    def __getitem__(self, key):
+        return super().get(key, 0)
+
+
 class _FallbackDB:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
@@ -87,6 +92,15 @@ class _FallbackDB:
         return self.conn.close()
 
     def __getattr__(self, name):
+        low = name.lower()
+        if any(k in low for k in ("kpi", "stats", "summary", "counts", "metrics", "info")):
+            def _stats(*args, **kwargs):
+                return _SafeDict({"patches": 0, "samples": 0, "models": 0, "records": 0, "events": 0})
+            return _stats
+        if any(k in low for k in ("list", "all", "rows", "history", "records", "models")):
+            def _list(*args, **kwargs):
+                return []
+            return _list
         def _noop(*args, **kwargs):
             return None
         return _noop
@@ -142,6 +156,26 @@ class _FallbackStorage:
         return _noop
 
 
+def _patch_kpi_if_needed(ui_mod):
+    kpi_fn = getattr(ui_mod, "_kpi_html", None)
+    if not callable(kpi_fn):
+        return
+    def _safe_kpi(*args, **kwargs):
+        try:
+            res = kpi_fn(*args, **kwargs)
+            return res if isinstance(res, str) else ""
+        except TypeError as e:
+            if "NoneType" in str(e):
+                return (
+                    "<div class='cp-kpi-row'>"
+                    "<div class='cp-kpi-card'><b>Mẫu CSDL:</b> 0</div>"
+                    "<div class='cp-kpi-card'><b>Trạng thái:</b> Sẵn sàng</div>"
+                    "</div>"
+                )
+            raise
+    setattr(ui_mod, "_kpi_html", _safe_kpi)
+
+
 def _extract_blocks(obj):
     import gradio as gr
     if isinstance(obj, gr.Blocks):
@@ -176,6 +210,8 @@ def main():
     )
 
     from chromapatch.ui import gradio_app as ui_mod  # type: ignore
+    _patch_kpi_if_needed(ui_mod)
+
     build_fn = getattr(ui_mod, "build_gradio_app", None)
     if not callable(build_fn):
         raise ImportError("Không tìm thấy build_gradio_app trong chromapatch.ui.gradio_app")
