@@ -1,5 +1,6 @@
 import importlib
 import inspect
+import json
 import os
 import sqlite3
 import sys
@@ -41,6 +42,8 @@ def _instantiate_from_module(mod_names, class_names, fallback_factory):
                 ((), {}),
                 ((ROOT / "data" / "chromapatch.db",), {}),
                 ((str(ROOT / "data" / "chromapatch.db"),), {}),
+                ((ROOT,), {}),
+                ((str(ROOT),), {}),
                 ((), {"root_dir": ROOT}),
                 ((), {"base_dir": ROOT}),
             ):
@@ -69,6 +72,10 @@ class _FallbackDB:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
         self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+
+    def get_conn(self):
+        return self.conn
 
     def execute(self, *args, **kwargs):
         return self.conn.execute(*args, **kwargs)
@@ -79,6 +86,11 @@ class _FallbackDB:
     def close(self):
         return self.conn.close()
 
+    def __getattr__(self, name):
+        def _noop(*args, **kwargs):
+            return None
+        return _noop
+
 
 class _FallbackStorage:
     def __init__(self, root: Path):
@@ -87,6 +99,47 @@ class _FallbackStorage:
         self.models_dir = self.root / "runtime" / "models"
         self.exports_dir = self.root / "runtime" / "exports"
         self.secrets_path = self.root / "runtime" / "secrets.json"
+
+    def ensure_dirs(self):
+        _ensure_dirs()
+
+    def load_secrets(self):
+        if not self.secrets_path.exists():
+            return {}
+        try:
+            data = json.loads(self.secrets_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def save_secrets(self, data: dict):
+        self.secrets_path.parent.mkdir(parents=True, exist_ok=True)
+        safe = data if isinstance(data, dict) else {}
+        self.secrets_path.write_text(json.dumps(safe, ensure_ascii=False, indent=2), encoding="utf-8")
+        return safe
+
+    def load_json(self, path, default=None):
+        p = Path(path)
+        if not p.is_absolute():
+            p = self.root / p
+        if not p.exists():
+            return {} if default is None else default
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            return {} if default is None else default
+
+    def save_json(self, path, data):
+        p = Path(path)
+        if not p.is_absolute():
+            p = self.root / p
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def __getattr__(self, name):
+        def _noop(*args, **kwargs):
+            return None
+        return _noop
 
 
 def _extract_blocks(obj):
