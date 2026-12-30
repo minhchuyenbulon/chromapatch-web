@@ -109,16 +109,10 @@ class _FallbackDB:
     def __getattr__(self, name):
         low = name.lower()
         if any(k in low for k in ("kpi", "stats", "summary", "counts", "metrics", "info")):
-            def _stats(*args, **kwargs):
-                return _SafeDict({"patches": 0, "samples": 0, "models": 0, "records": 0, "events": 0})
-            return _stats
+            return lambda *a, **kw: _SafeDict({"patches": 0, "samples": 0, "models": 0, "records": 0, "events": 0})
         if any(k in low for k in ("list", "all", "rows", "history", "records", "models")):
-            def _list(*args, **kwargs):
-                return []
-            return _list
-        def _noop(*args, **kwargs):
-            return None
-        return _noop
+            return lambda *a, **kw: []
+        return lambda *a, **kw: None
 
 
 class _FallbackStorage:
@@ -166,9 +160,7 @@ class _FallbackStorage:
         p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def __getattr__(self, name):
-        def _noop(*args, **kwargs):
-            return None
-        return _noop
+        return lambda *a, **kw: None
 
 
 def _patch_kpi_if_needed(ui_mod):
@@ -189,6 +181,20 @@ def _patch_kpi_if_needed(ui_mod):
                 )
             raise
     setattr(ui_mod, "_kpi_html", _safe_kpi)
+
+
+def _inject_ui_assets(demo, ui_mod):
+    import gradio as gr
+    css = getattr(ui_mod, "CP_CSS", "") or ""
+    head_js = getattr(ui_mod, "CP_HEAD_JS", "") or ""
+    if css or head_js:
+        with demo:
+            if css and not getattr(demo, "_cp_css_injected", False):
+                gr.HTML(f"<style>{css}</style>", visible=True)
+                setattr(demo, "_cp_css_injected", True)
+            if head_js and not getattr(demo, "_cp_js_injected", False):
+                gr.HTML(f"<script>{head_js}</script>", visible=True)
+                setattr(demo, "_cp_js_injected", True)
 
 
 def _extract_blocks(obj):
@@ -237,6 +243,8 @@ def main():
     if demo is None:
         raise TypeError(f"build_gradio_app trả về {type(raw_app).__name__}, không phải gr.Blocks")
 
+    _inject_ui_assets(demo, ui_mod)
+
     try:
         demo.queue(max_size=10)
     except Exception as e:
@@ -251,7 +259,7 @@ def main():
     if "show_error" in launch_sig.parameters:
         launch_kwargs["show_error"] = True
     if "allowed_paths" in launch_sig.parameters:
-        launch_kwargs["allowed_paths"] = [str(ROOT / "data"), str(ROOT / "runtime")]
+        launch_kwargs["allowed_paths"] = [str(ROOT), str(ROOT / "data"), str(ROOT / "runtime")]
     if "inbrowser" in launch_sig.parameters:
         launch_kwargs["inbrowser"] = False
 
